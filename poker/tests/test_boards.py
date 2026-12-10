@@ -337,6 +337,65 @@ class BoardTests(TestCase):
                 item["data"]["start"] = [10, 15]
             self.assertEqual(self.owner_client.send(url, item, as_json=True).status_code, 400)
 
+    def test_quick_connection_creates_and_replays_both_rows_as_one_action(self):
+        url = self.path + "change/"
+        source = self.owner_client.send(url, note(), as_json=True).json()["element"]
+        target = note("", x=300)
+        line = arrow(source["id"], target["id"])
+        line["data"]["source_port"] = "e"
+        # Validation and creation must not depend on the payload order.
+        response = self.owner_client.send(url, [line, target], as_json=True)
+        self.assertEqual(response.status_code, 200)
+        changes = response.json()["changes"]
+        self.assertTrue(all(entry["before"] is None for entry in changes))
+        self.assertEqual(len({entry["after"]["revision"] for entry in changes}), 1)
+        self.assertEqual(self.board.elements.filter(deleted=False).count(), 3)
+        deletes = [{"id": entry["after"]["id"], "revision": entry["after"]["revision"], "delete": True}
+                   for entry in changes]
+        removed = self.owner_client.send(self.path + "history/", deletes, as_json=True)
+        self.assertEqual(removed.status_code, 200)
+        self.assertEqual(self.board.elements.filter(deleted=False).count(), 1)
+        versions = {item["id"]: item["revision"] for item in removed.json()["elements"]}
+        restored = self.owner_client.send(self.path + "history/",
+                                         [patch(entry["after"], versions[entry["after"]["id"]])
+                                          for entry in changes], as_json=True)
+        self.assertEqual(restored.status_code, 200)
+        self.assertEqual(self.board.elements.filter(deleted=False).count(), 3)
+        unchanged = self.owner_client.get(self.path + "state/").json()
+        self.assertEqual(self.owner_client.send(url, [line, target], as_json=True).status_code, 409)
+        self.assertEqual(self.owner_client.get(self.path + "state/").json(), unchanged)
+
+    def test_quick_connection_rejects_missing_foreign_or_deleted_source_without_orphans(self):
+        url = self.path + "change/"
+        foreign = self.owner_client.send(self.sibling.get_absolute_url() + "change/", note(),
+                                         as_json=True).json()["element"]
+        source = self.owner_client.send(url, note(), as_json=True).json()["element"]
+        self.owner_client.send(url, {"id": source["id"], "revision": source["revision"], "delete": True},
+                               as_json=True)
+        unchanged = self.owner_client.get(self.path + "state/").json()
+        for key in (str(uuid.uuid4()), foreign["id"], source["id"]):
+            target = note("")
+            result = self.owner_client.send(url, [target, arrow(key, target["id"])], as_json=True)
+            self.assertEqual(result.status_code, 409)
+            self.assertEqual(self.owner_client.get(self.path + "state/").json(), unchanged)
+            self.assertEqual(self.board.elements.count(), 1)
+
+    def test_quick_connection_enforces_capacity_permissions_and_batch_scope(self):
+        url = self.path + "change/"
+        source = self.owner_client.send(url, note(), as_json=True).json()["element"]
+        target = note("")
+        pair = [target, arrow(source["id"], target["id"])]
+        from unittest.mock import patch as mock_patch
+        with mock_patch("poker.board_views.MAX_OBJECTS", 2):
+            self.assertEqual(self.owner_client.send(url, pair, as_json=True).status_code, 409)
+        view_url, code = self.make_link("view")
+        reader = self.open_guest(view_url, code)
+        self.assertEqual(reader.send(view_url + "change/", pair, as_json=True).status_code, 403)
+        self.assertEqual(self.owner_client.send(self.path + "history/", pair, as_json=True).status_code, 400)
+        for invalid in ([target], [target, note("")], [target, patch(source)], [pair[1], pair[1]]):
+            self.assertEqual(self.owner_client.send(url, invalid, as_json=True).status_code, 400)
+        self.assertEqual(self.board.elements.count(), 1)
+
     def test_revoke_and_expiry_disable_previously_open_sessions(self):
         for expiry in (True, False):
             with self.subTest(expiry=expiry):
