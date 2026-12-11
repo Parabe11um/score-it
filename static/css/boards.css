@@ -14,7 +14,7 @@
 .board-share__links span { margin-inline-start: 6px; color: var(--muted); font-size: 13px; }
 .board-editor { overflow: hidden; }
 .board-workspace { display: grid; grid-template-columns: auto minmax(0, 1fr); min-height: 0; }
-.board-sidebar { width: 150px; padding: 8px; border-inline-end: 1px solid var(--line); background: var(--surface); overflow-y: auto; }
+.board-sidebar { width: 220px; padding: 8px; border-inline-end: 1px solid var(--line); background: var(--surface); overflow-y: auto; }
 .board-tools { display: grid; gap: 2px; }
 .board-tools button, .board-toolbar button, .board-more-shapes summary {
     display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 4px 7px;
@@ -31,7 +31,7 @@
 .board-more-shapes summary::after { content: "+"; margin-inline-start: auto; color: var(--muted); }
 .board-more-shapes[open] summary::after { content: "−"; }
 .board-more-shapes .board-tools { padding-inline-start: 5px; }
-.board-tools .board-tool-label { min-width: 0; overflow-wrap: anywhere; }
+.board-tools .board-tool-label { min-width: 0; overflow-wrap: normal; }
 .board-sidebar__section { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .board-sidebar__section [data-board-delete] { color: var(--danger); }
 .board-sidebar__section [data-board-save-label] { color: var(--primary-dark); background: var(--primary-soft); }

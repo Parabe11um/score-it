@@ -304,26 +304,36 @@ def board_change(request, **scope):
         board = _writable_board(access)
         keys = [key for key, _, _, _ in mutations]
         existing = {row.key: row for row in board.elements.filter(key__in=keys).defer("image")}
+        # A quick connection creates exactly one shape and its incoming arrow.
+        # Keep this pair atomic; other grouped requests still edit existing shapes.
+        created_shapes = {str(key) for key, version, kind, _ in mutations if not version and kind in SHAPES}
+        new_arrows = [data for _, version, kind, data in mutations if not version and kind == "arrow"]
+        connection_pair = (grouped and len(mutations) == 2 and len(created_shapes) == len(new_arrows) == 1
+                           and new_arrows[0]["target"] in created_shapes
+                           and bool(new_arrows[0]["source"]))
+        if grouped and any(not version for _, version, _, _ in mutations) and not connection_pair:
+            return _error("Новая фигура должна создаваться вместе с входящей стрелкой.")
+        added = sum(key not in existing for key in keys)
+        if added and board.elements.count() + added > MAX_OBJECTS:
+            return _error("Достигнут лимит элементов доски.", 409)
         updates = []
         retiring = []
         for key, version, kind, data in mutations:
             element = existing.get(key)
             before = _snapshot(element) if element is not None else None
             if element is None:
-                if version or grouped or kind in (None, "image"):
+                if version or (grouped and not connection_pair) or kind in (None, "image"):
                     return _error("Элемент не найден.", 409)
-                if board.elements.count() >= MAX_OBJECTS:
-                    return _error("Достигнут лимит элементов доски.", 409)
                 element = BoardElement(board=board, key=key, kind=kind)
             elif element.deleted or element.revision != version or (kind is not None and kind != element.kind):
                 return JsonResponse({
                     "error": "Элемент обновился. Проверьте его и повторите правку.",
                     "element": before,
                 }, status=409)
-            if grouped and element.kind not in SHAPES:
+            if grouped and not connection_pair and element.kind not in SHAPES:
                 return _error("Групповая правка доступна только для фигур и стикеров.")
             # The board lock keeps the endpoints valid until the arrow is saved.
-            if kind == "arrow" and (ends := arrow_ends(data)) != _live_shapes(board, ends):
+            if kind == "arrow" and not (ends := arrow_ends(data)) <= (_live_shapes(board, ends) | created_shapes):
                 return _error("Блок недоступен. Выберите фигуру на этой доске или оставьте конец свободным.", 409)
             if kind is None and element.kind in SHAPES:
                 retiring.append(str(key))
@@ -337,7 +347,9 @@ def board_change(request, **scope):
             else:
                 element.data = data
         if grouped:
-            board.elements.bulk_update([element for element, _, _ in updates], ("revision", "deleted", "data"))
+            board.elements.bulk_create([element for element, before, _ in updates if before is None])
+            board.elements.bulk_update([element for element, before, _ in updates if before is not None],
+                                       ("revision", "deleted", "data"))
         else:
             updates[0][0].save()
         changes = [{"before": before, "after": _snapshot(element)} for element, before, _ in updates]

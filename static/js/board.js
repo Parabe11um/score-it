@@ -289,11 +289,17 @@
 
     function visibleItem(id) {
         const item = items.get(id);
-        if (!item || item.deleted) return null;
+        if (!item || item.deleted || isEmptyStroke(item)) return null;
         if (gesture?.drafts?.has(id)) return gesture.drafts.get(id);
         if (gesture?.draft?.id === id) return gesture.draft;
         if (editing?.id === id) return {...item, data: editing.data};
         return item;
+    }
+
+    function isEmptyStroke(item) {
+        if (item.kind !== "stroke") return false;
+        const [start, ...points] = item.data.points;
+        return !points.some(p => Math.hypot(p[0] - start[0], p[1] - start[1]) > 0.1);
     }
 
     function center(item) {
@@ -591,7 +597,7 @@
             }
             return;
         }
-        if (item.deleted) {
+        if (item.deleted || isEmptyStroke(item)) {
             existing?.remove();
             nodes.delete(item.id);
             return;
@@ -887,12 +893,13 @@
                 } else {
                     merge(data.element);
                 }
-                if (job.select && data.element && !items.get(data.element.id)?.deleted) {
-                    selection = new Set([data.element.id]);
+                const selectId = job.selectId || (job.select && data.element?.id);
+                if (selectId && visibleItem(selectId)) {
+                    selection = new Set([selectId]);
                     setTool("select");
                 }
                 updateProperties();
-                if (job.focusLabel && selectedId() === data.element?.id) editAfter = selectedId();
+                if (job.focusLabel && selectedId() === selectId) editAfter = selectedId();
             } else if (response.status >= 400 && response.status < 500) {
                 if (data?.element) merge(data.element);
                 if (job.history && response.status === 409) (job.history.backwards ? undo : redo).pop();
@@ -926,7 +933,7 @@
             : tool === "select" && items.get(selectedId())?.kind === "arrow"
                 ? "Потяните за конец стрелки, чтобы привязать его к фигуре или оставить свободным."
             : tool === "select" && isShape(items.get(selectedId()))
-                ? "Потяните за стрелку у края фигуры, чтобы создать связь. Двойной щелчок — подпись; Delete — удалить."
+                ? "Нажмите на стрелку у края фигуры или потяните её: на свободном конце появится такая же фигура."
                 : hints[tool] || "Щёлкните, чтобы добавить фигуру, или потяните, чтобы задать размер.";
         if (hint.textContent !== text) hint.textContent = text;
     }
@@ -1061,6 +1068,36 @@
 
     function startArrow(p, from) {
         return {mode: "arrow", start: p, from, to: snap(p, from.id), color: color.value};
+    }
+
+    function connectedShape(g) {
+        const source = visibleItem(g.from.id);
+        if (!isShape(source) || g.to.id) return null;
+        const {w, h} = source.data;
+        const c = center(source);
+        let {x, y} = g.to.p;
+        const [dx, dy] = g.from.port ? ports[g.from.port] :
+            Math.abs(x - c.x) >= Math.abs(y - c.y) ? [Math.sign(x - c.x) || 1, 0] : [0, Math.sign(y - c.y) || 1];
+        // A click or a short drag still leaves enough space for both blocks.
+        if (!g.dragged && !arrowStart) {
+            x = c.x + dx * (w + 80);
+            y = c.y + dy * (h + 80);
+        } else if (Math.abs(x - c.x) < w + 40 && Math.abs(y - c.y) < h + 40) {
+            if (dx) x = c.x + dx * (w + 80);
+            else y = c.y + dy * (h + 80);
+        }
+        return {kind: source.kind, data: {...source.data, x: coord(x - w / 2), y: coord(y - h / 2), text: ""}};
+    }
+
+    function createConnection(g) {
+        const shape = connectedShape(g);
+        if (!shape) return false;
+        const id = uuid();
+        const data = withArrowEnd(withArrowEnd({color: g.color}, "source", g.from), "target", {id});
+        resetArrow();
+        change([{id, revision: 0, ...shape}, {id: uuid(), revision: 0, kind: "arrow", data}],
+            {selectId: id, focusLabel: true});
+        return true;
     }
 
     function startSelection(event, p) {
@@ -1198,7 +1235,9 @@
         } else if (mode === "arrow") {
             const data = withArrowEnd(withArrowEnd({color: g.color}, "source", g.from), "target", g.to);
             const geometry = arrowGeometry(data);
-            if ((g.dragged || arrowStart) && geometry && Math.hypot(geometry.end.x - geometry.start.x,
+            if (!g.to.id && (g.dragged || arrowStart || g.from.port) && createConnection(g)) {
+                // The new block and connection form one undoable server action.
+            } else if ((g.dragged || arrowStart) && geometry && Math.hypot(geometry.end.x - geometry.start.x,
                 geometry.end.y - geometry.start.y) >= 0.1 && (g.to.id ||
                 Math.hypot(g.to.p.x - g.from.p.x, g.to.p.y - g.from.p.y) >= 6 / zoom)) {
                 resetArrow();
@@ -1213,7 +1252,11 @@
             label.focus({preventScroll: true});
             showStatus();
         } else if (draft) {
-            if (draft.kind === "stroke" && draft.data.points.length === 1) draft.data.points.push([0.1, 0]);
+            if (isEmptyStroke(draft)) {
+                paintPreview();
+                syncTool();
+                return;
+            }
             const newShape = !source && isShape(draft);
             change({id: source?.id || uuid(), revision: source?.revision || 0, kind: draft.kind, data: draft.data},
                 {select: newShape, focusLabel: newShape});

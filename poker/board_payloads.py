@@ -148,11 +148,13 @@ def _mutation(change):
     return key, revision, kind, element_data(kind, change["data"])
 
 
-def _mutation_set(changes):
+def _mutation_set(changes, *, allow_create=False):
     if not isinstance(changes, list) or not 1 <= len(changes) <= MAX_OBJECTS:
         raise InvalidBoardPayload("Некорректный набор изменений.")
     mutations = [_mutation(change) for change in changes]
-    if len({key for key, _, _, _ in mutations}) != len(mutations) or any(not rev for _, rev, _, _ in mutations):
+    if len({key for key, _, _, _ in mutations}) != len(mutations) or (
+        not allow_create and any(not rev for _, rev, _, _ in mutations)
+    ):
         raise InvalidBoardPayload("Некорректные версии элементов.")
     return mutations
 
@@ -162,7 +164,7 @@ def read_changes(request):
         raise InvalidBoardPayload("Ожидается изменение в формате JSON.")
     raw = request.read(MAX_CHANGE_SET_BYTES + 1)
     if raw.lstrip().startswith(b"["):
-        return _mutation_set(_json(raw, MAX_CHANGE_SET_BYTES)), True
+        return _mutation_set(_json(raw, MAX_CHANGE_SET_BYTES), allow_create=True), True
     return [_mutation(_json(raw, MAX_MUTATION_BYTES))], False
 
 

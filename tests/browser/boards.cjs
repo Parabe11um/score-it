@@ -241,9 +241,13 @@ async function checkBoardHistory({base, project, owner, first, second}) {
     await canvas(first).scrollIntoViewIfNeeded();
     const stage = await canvas(first).boundingBox();
     assert(stage && stage.width > 540, 'Expected space to draw and attach an arrow');
-    await drag(first, await midpoint(rectangle.locator('rect')), {x: stage.x + 350, y: stage.y + 135});
+    // A standalone arrow can still be attached/detached through its endpoint grips.
+    await drag(first, {x: stage.x + 260, y: stage.y + 134}, {x: stage.x + 350, y: stage.y + 135});
     await expect(arrow).toHaveCount(1);
-    assert.equal(await arrowEnd(first, 'x1'), 212);
+    await arrow.locator('line').nth(1).click();
+    await drag(first, await midpoint(first.locator('[data-board-arrow-end="source"]')),
+        await midpoint(rectangle.locator('rect')));
+    await expect.poll(() => arrowEnd(first, 'x1')).toBe(212);
     assert.equal(await arrowEnd(first, 'x2'), 350);
     await button(first, 'Квадрат').click();
     await canvas(first).click({position: {x: 420, y: 78}});
@@ -394,4 +398,102 @@ async function checkBoardGroupTools({base, project, owner, first, second}) {
     assert.equal(await arrowEnd(second, 'y1'), 115);
 }
 
-module.exports = {checkBoards, checkBoardHistory, checkBoardGroupTools};
+async function checkBoardQuickConnections({base, project, owner, first, second}) {
+    await newBoard(base, project, owner, 'Быстрые связи');
+    const url = await issue(owner, 'edit');
+    await open(first, url);
+    const board = canvas(first);
+    const rectangles = element(first, 'rectangle');
+    const arrows = element(first, 'arrow');
+    const undo = button(first, 'Отменить правку');
+    const redo = button(first, 'Повторить правку');
+    const more = first.locator('.board-more-shapes summary');
+    await more.click();
+    const labels = await first.locator('.board-tools .board-tool-label:visible').evaluateAll(nodes => nodes.map(node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return {text: node.textContent, lines: range.getClientRects().length};
+    }));
+    assert(labels.every(label => label.lines === 1), 'Tool names must fit on one line');
+    await more.click();
+
+    // A pencil click is not a drawing and must not send a mutation.
+    const writes = [];
+    const track = request => {
+        if (request.method() === 'POST' && request.url().endsWith('/change/')) writes.push(request);
+    };
+    first.on('request', track);
+    await button(first, 'Карандаш').click();
+    await board.click({position: {x: 400, y: 310}});
+    await button(first, 'Выбрать').click();
+    await expect(element(first, 'stroke')).toHaveCount(0);
+    assert.equal(writes.length, 0);
+    first.off('request', track);
+
+    // Hide an already-saved click artifact as well, without deleting board data.
+    const endpoint = await first.locator('[data-board]').getAttribute('data-change-url');
+    const csrf = await first.locator('[name=csrfmiddlewaretoken]').inputValue();
+    const legacy = await first.context().request.post(base + endpoint, {
+        headers: {'X-CSRFToken': csrf, Origin: base},
+        data: {id: require('node:crypto').randomUUID(), revision: 0, kind: 'stroke',
+            data: {x: 90000, y: 90000, color: 'ink', points: [[0, 0], [0.1, 0]]}},
+    });
+    assert.equal(legacy.status(), 200);
+    await first.reload();
+    await fresh(first);
+    await expect(element(first, 'stroke')).toHaveCount(0);
+
+    await button(first, 'Прямоугольник').click();
+    await board.click({position: {x: 45, y: 90}});
+    await expect(caption(first)).toBeFocused();
+    await caption(first).fill('Исходная фигура');
+    await caption(first).press('Enter');
+    await first.locator('[data-board-color]').selectOption('blue');
+    await fresh(first);
+    const sourceId = await rectangles.first().getAttribute('data-element-id');
+    const source = first.locator('[data-element-id="' + sourceId + '"]');
+    await first.locator('[data-board-connect="e"]').click();
+    await expect(rectangles).toHaveCount(2);
+    await expect(arrows).toHaveCount(1);
+    await expect(caption(first)).toBeFocused();
+    await expect(caption(first)).toHaveValue('');
+    await caption(first).press('Escape');
+    const target = rectangles.nth(1);
+    await expect(target).toHaveAttribute('transform', 'translate(295 90)');
+    assert.equal(await source.locator('rect').getAttribute('fill'), await target.locator('rect').getAttribute('fill'));
+    for (const dimension of ['width', 'height']) {
+        assert.equal(await source.locator('rect').getAttribute(dimension), await target.locator('rect').getAttribute(dimension));
+    }
+    await undo.click();
+    await expect(rectangles).toHaveCount(1);
+    await expect(arrows).toHaveCount(0);
+    await redo.click();
+    await expect(rectangles).toHaveCount(2);
+    await expect(arrows).toHaveCount(1);
+
+    await source.locator('rect').click();
+    await board.scrollIntoViewIfNeeded();
+    const stage = await board.boundingBox();
+    await drag(first, await midpoint(first.locator('[data-board-connect="s"]')),
+        {x: stage.x + 130, y: stage.y + 395});
+    await expect(rectangles).toHaveCount(3);
+    await expect(arrows).toHaveCount(2);
+    await expect(caption(first)).toBeFocused();
+    await caption(first).press('Escape');
+    await expect(rectangles.last()).toHaveAttribute('transform', 'translate(45 341)');
+
+    // An existing target wins over automatic block creation.
+    await source.locator('rect').click();
+    await drag(first, await midpoint(first.locator('[data-board-connect="e"]')), await midpoint(target.locator('rect')));
+    await expect(arrows).toHaveCount(3);
+    await expect(rectangles).toHaveCount(3);
+    await first.reload();
+    await fresh(first);
+    await expect(rectangles).toHaveCount(3);
+    await expect(arrows).toHaveCount(3);
+    await open(second, url);
+    await expect(element(second, 'rectangle')).toHaveCount(3);
+    await expect(element(second, 'arrow')).toHaveCount(3);
+}
+
+module.exports = {checkBoards, checkBoardHistory, checkBoardGroupTools, checkBoardQuickConnections};
